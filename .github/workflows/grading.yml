@@ -1,0 +1,100 @@
+name: Grading
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential libeigen3-dev libgtest-dev
+          pip install pytest
+
+      - name: Build
+        run: ./build
+
+      - name: Install the python package
+        run: pip install .
+
+      - name: Core (C++)
+        id: core
+        continue-on-error: true
+        timeout-minutes: 10
+        run: cmake --build build_dir --target check-core
+
+      - name: Backend (C++)
+        id: backend
+        continue-on-error: true
+        timeout-minutes: 10
+        run: cmake --build build_dir --target check-backend
+
+      - name: Core types (python)
+        id: core_types
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -m pytest tests/python/test_core_types.py -q
+
+      - name: Sampling
+        id: sampling
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -m pytest tests/python/test_sampling.py -q
+
+      - name: Custom gates
+        id: custom_gates
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -m pytest tests/python/test_custom_gates.py -q
+
+      - name: Observables
+        id: observables
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -m pytest tests/python/test_observables.py -q
+
+      - name: Score
+        if: always()
+        env:
+          CORE: ${{ steps.core.outcome }}
+          BACKEND: ${{ steps.backend.outcome }}
+          CORE_TYPES: ${{ steps.core_types.outcome }}
+          SAMPLING: ${{ steps.sampling.outcome }}
+          CUSTOM_GATES: ${{ steps.custom_gates.outcome }}
+          OBSERVABLES: ${{ steps.observables.outcome }}
+        run: |
+          total=0
+          max=0
+          {
+            echo "| Step | Result | Points |"
+            echo "|---|---|---|"
+            while read -r name outcome points; do
+              got=0
+              [ "$outcome" = success ] && got=$points
+              total=$((total + got))
+              max=$((max + points))
+              echo "| $name | ${outcome:-skipped} | $got / $points |"
+            done <<EOF
+          core-cpp $CORE 40
+          backend-cpp $BACKEND 20
+          core-types $CORE_TYPES 10
+          sampling $SAMPLING 15
+          custom-gates $CUSTOM_GATES 5
+          observables $OBSERVABLES 10
+          EOF
+            echo "| **Total** | | **$total / $max** |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Score: $total / $max"
+          [ "$total" -eq "$max" ]
